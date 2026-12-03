@@ -27,25 +27,27 @@ test('usagePercent: highest open window, ignores reset ones', () => {
 test('decide: asks once, then waits for the handoff', () => {
   const below = decide({ event: 'PostToolUse', state: {}, usage: { window: 'five_hour', pct: 89 }, opt, handoff });
   assert.equal(below.context, undefined);
-  const first = decide({ event: 'PostToolUse', toolName: 'Bash', state: {}, usage: high, opt, handoff });
+  const first = decide({ event: 'PostToolUse', state: {}, usage: high, opt, handoff, now: 100 });
   assert.match(first.context, /HANDOFF\.md/);
+  assert.equal(first.state.requestedAt, 100);
   assert.equal(decide({ event: 'PostToolUse', state: first.state, usage: high, opt, handoff }).context, undefined);
 });
 
 test('decide: Stop blocks once, never when stop_hook_active', () => {
-  const s = decide({ event: 'Stop', state: {}, usage: high, opt, handoff });
+  const s = decide({ event: 'Stop', state: {}, usage: high, opt, handoff, now: 100 });
   assert.ok(s.block);
   assert.equal(decide({ event: 'Stop', state: s.state, usage: high, opt, handoff }).block, undefined);
   assert.equal(decide({ event: 'Stop', stopHookActive: true, state: {}, usage: high, opt, handoff }).block, undefined);
 });
 
-test('decide: writing the handoff marks done and sends only when on', () => {
-  const w = { event: 'PostToolUse', toolName: 'Write', filePath: handoff, state: { requested: true }, usage: high, handoff };
-  assert.deepEqual(decide({ ...w, opt }), { state: { requested: true, done: true }, send: false, handoffWritten: true });
-  assert.equal(decide({ ...w, opt: { ...opt, sendToCodex: true } }).send, true);
-  assert.equal(decide({ ...w, filePath: '/repo/other.md', opt }).handoffWritten, undefined);
-  const after = decide({ ...w, opt });
-  assert.equal(decide({ event: 'Stop', state: after.state, usage: high, opt, handoff }).block, undefined);
+test('decide: sends at the end of the turn once the handoff changed, only when on', () => {
+  const w = { event: 'Stop', state: { requestedAt: 100 }, usage: high, handoff };
+  assert.equal(decide({ ...w, opt, handoffMtime: 50 }).handoffWritten, undefined); // old file, not rewritten
+  assert.equal(decide({ ...w, opt, handoffMtime: 150, event: 'PostToolUse' }).handoffWritten, undefined); // mid-turn
+  const done = decide({ ...w, opt, handoffMtime: 150 });
+  assert.deepEqual(done, { state: { requestedAt: 100, done: true }, send: false, handoffWritten: true });
+  assert.equal(decide({ ...w, opt: { ...opt, sendToCodex: true }, handoffMtime: 150 }).send, true);
+  assert.deepEqual(decide({ ...w, state: done.state, opt, handoffMtime: 150 }), { state: done.state });
 });
 
 function run(script, input, env, args = []) {
@@ -60,8 +62,9 @@ test('end to end: status line saves usage, hook asks, handoff write is reported'
   assert.equal(sl.stdout, 'Opus · 5h 93%');
   const ask = JSON.parse(run('hook.mjs', { hook_event_name: 'UserPromptSubmit', session_id: 's1', cwd: repo }, env).stdout);
   assert.match(ask.hookSpecificOutput.additionalContext, /93%/);
-  const done = JSON.parse(run('hook.mjs', { hook_event_name: 'PostToolUse', session_id: 's1', tool_name: 'Write', tool_input: { file_path: join(repo, 'HANDOFF.md') } }, env).stdout);
-  assert.match(done.hookSpecificOutput.additionalContext, /sending to Codex is off/);
+  writeFileSync(join(repo, 'HANDOFF.md'), '# Handoff');
+  const done = JSON.parse(run('hook.mjs', { hook_event_name: 'Stop', session_id: 's1' }, env).stdout);
+  assert.match(done.systemMessage, /sending to Codex is off/);
   assert.equal(run('hook.mjs', { hook_event_name: 'Stop', session_id: 's1' }, env).stdout, '');
   assert.equal(run('hook.mjs', { hook_event_name: 'Stop', session_id: 's1' }, { ...env, CLAUDE_PLUGIN_OPTION_ENABLED: 'false' }).stdout, '');
 });
@@ -75,9 +78,10 @@ test('end to end: hands off to the Codex plugin companion when on', () => {
   writeFileSync(join(comp, 'codex-companion.mjs'), `import {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(join(cfg, 'args.json'))}, JSON.stringify(process.argv.slice(2))); console.log('started as job-1');`);
   const env = { CLAUDE_CONFIG_DIR: cfg, CLAUDE_PROJECT_DIR: repo, CLAUDE_PLUGIN_OPTION_SEND_TO_CODEX: 'true' };
   mkdirSync(join(cfg, 'codex-handoff', 'sessions'), { recursive: true });
-  writeFileSync(join(cfg, 'codex-handoff', 'sessions', 's2.json'), JSON.stringify({ requested: true }));
-  const out = JSON.parse(run('hook.mjs', { hook_event_name: 'PostToolUse', session_id: 's2', tool_name: 'Write', tool_input: { file_path: join(repo, 'HANDOFF.md') } }, env).stdout);
-  assert.match(out.hookSpecificOutput.additionalContext, /Codex plugin\. started as job-1/);
+  writeFileSync(join(cfg, 'codex-handoff', 'sessions', 's2.json'), JSON.stringify({ requestedAt: 1 }));
+  writeFileSync(join(repo, 'HANDOFF.md'), '# Handoff');
+  const out = JSON.parse(run('hook.mjs', { hook_event_name: 'Stop', session_id: 's2' }, env).stdout);
+  assert.match(out.systemMessage, /Codex plugin\. started as job-1/);
   const args = JSON.parse(readFileSync(join(cfg, 'args.json'), 'utf8'));
   assert.deepEqual(args.slice(0, 6), ['task', '--background', '--write', '--fresh', '--cwd', repo]);
 });

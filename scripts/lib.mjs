@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync, statSync, openSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, dirname, basename } from 'node:path';
 import { homedir } from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 
@@ -36,7 +36,7 @@ export function usagePercent(snapshot, nowSec = Date.now() / 1000) {
 
 export function instructions(usage, opt, handoff) {
   const next = opt.sendToCodex
-    ? 'As soon as you write it, it is sent to Codex, which keeps working on it in the background.'
+    ? 'When you finish this turn, the handoff is sent to Codex, which keeps working on it in the background.'
     : 'Codex or the next session will pick it up from there.';
   return [
     `Claude Code plan usage is at ${Math.round(usage.pct)}% (${usage.window} window), over the ${opt.threshold}% handoff threshold.`,
@@ -48,21 +48,21 @@ export function instructions(usage, opt, handoff) {
   ].join(' ');
 }
 
-// Pure state machine: what to do for one hook event. Never asks twice per session.
-export function decide({ event, toolName, filePath, stopHookActive, state, usage, opt, handoff }) {
-  const wroteHandoff = event === 'PostToolUse' && /^(Write|Edit|MultiEdit)$/.test(toolName || '')
-    && filePath && resolve(filePath) === handoff;
-  if (wroteHandoff && state.requested && !state.done) {
+// Pure state machine: what to do for one hook event. Asks once per session; sends at the end of
+// the turn in which the handoff file changed, so a file written in several steps goes over whole.
+export function decide({ event, stopHookActive, state, usage, opt, handoff, handoffMtime, now = Date.now() }) {
+  if (state.done) return { state };
+  if (event === 'Stop' && state.requestedAt && handoffMtime >= state.requestedAt) {
     return { state: { ...state, done: true }, send: opt.sendToCodex, handoffWritten: true };
   }
-  if (state.done || !usage || usage.pct < opt.threshold) return { state };
+  if (!usage || usage.pct < opt.threshold) return { state };
   const msg = instructions(usage, opt, handoff);
   if (event === 'Stop') {
     if (stopHookActive || state.stopBlocked) return { state };
-    return { state: { ...state, requested: true, stopBlocked: true }, block: msg };
+    return { state: { ...state, requestedAt: state.requestedAt ?? now, stopBlocked: true }, block: msg };
   }
-  if (state.requested) return { state };
-  return { state: { ...state, requested: true }, context: msg };
+  if (state.requestedAt) return { state };
+  return { state: { ...state, requestedAt: now }, context: msg };
 }
 
 // The openai/codex-plugin-cc companion script, newest install first.
@@ -85,15 +85,22 @@ export function sendToCodex(project, handoff, env = process.env) {
   const prompt = codexPrompt(handoff);
   const companion = findCompanion(env);
   if (companion) {
-    const r = spawnSync(process.execPath, [companion, 'task', '--background', '--write', '--fresh', '--cwd', project, prompt],
-      { cwd: project, encoding: 'utf8', timeout: 60_000 });
+    // Run it as the Codex plugin would run itself, so /codex:status sees the job: its own root and data dir.
+    const root = dirname(dirname(companion));
+    const market = basename(dirname(dirname(root)));
+    const r = spawnSync(process.execPath, [companion, 'task', '--background', '--write', '--fresh', '--cwd', project, prompt], {
+      cwd: project, encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...env, CLAUDE_PLUGIN_ROOT: root, CLAUDE_PLUGIN_DATA: join(configDir(env), 'plugins', 'data', `codex-${market}`) },
+    });
     if (r.status === 0) return `Sent to Codex through the Codex plugin. ${r.stdout.trim()}`;
     return `The Codex plugin failed to start the task (${(r.stderr || r.error?.message || '').trim()}). The handoff is still at ${handoff}.`;
   }
   if (spawnSync('codex', ['--version'], { encoding: 'utf8' }).status === 0) {
     const log = join(stateDir(env), `codex-${Date.now()}.log`);
     const fd = openSync(log, 'a');
-    const child = spawn('codex', ['exec', '--sandbox', 'workspace-write', prompt], { cwd: project, detached: true, stdio: ['ignore', fd, fd] });
+    // shortcut: no shell, so on Windows the npm codex.cmd shim isn't found; use the Codex plugin there.
+    const child = spawn('codex', ['exec', '--sandbox', 'workspace-write', prompt], { cwd: project, detached: true, stdio: ['ignore', fd, fd], windowsHide: true });
+    child.on('error', () => {});
     child.unref();
     return `Codex plugin not installed, so started the codex CLI in the background (pid ${child.pid}, log ${log}).`;
   }

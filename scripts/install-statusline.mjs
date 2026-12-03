@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Points the user's status line at the usage probe, keeping their old status line running inside it.
 // --uninstall puts the old one back.
-import { readFileSync, writeFileSync, mkdirSync, copyFileSync, existsSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, copyFileSync, existsSync, rmSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { configDir, stateDir } from './lib.mjs';
@@ -19,11 +19,18 @@ if (existsSync(settingsFile)) {
     process.exit(1);
   }
 }
-const save = () => writeFileSync(settingsFile, JSON.stringify(settings, null, 2) + '\n');
+// Keep a backup of the user's settings, and never leave a half-written file.
+const save = () => {
+  mkdirSync(dirname(settingsFile), { recursive: true });
+  if (existsSync(settingsFile)) copyFileSync(settingsFile, `${settingsFile}.codex-handoff.bak`);
+  writeFileSync(`${settingsFile}.tmp`, JSON.stringify(settings, null, 2) + '\n');
+  renameSync(`${settingsFile}.tmp`, settingsFile);
+};
 
 if (process.argv.includes('--uninstall')) {
   if (settings.statusLine?.command !== ours) { console.log('The codex-handoff status line is not installed; nothing to do.'); process.exit(0); }
-  const prev = existsSync(previousFile) ? JSON.parse(readFileSync(previousFile, 'utf8')) : null;
+  let prev = null;
+  try { prev = JSON.parse(readFileSync(previousFile, 'utf8')); } catch {}
   if (prev) settings.statusLine = prev; else delete settings.statusLine;
   save();
   rmSync(previousFile, { force: true });
@@ -37,7 +44,6 @@ copyFileSync(join(dirname(fileURLToPath(import.meta.url)), 'statusline.mjs'), pr
 const current = settings.statusLine;
 if (current?.command && current.command !== ours) writeFileSync(previousFile, JSON.stringify(current));
 settings.statusLine = { ...current, type: 'command', command: ours };
-mkdirSync(dirname(settingsFile), { recursive: true });
 save();
 console.log(current?.command && current.command !== ours
   ? `Installed. Your status line (${current.command}) still shows; the probe runs around it.`
