@@ -1,0 +1,39 @@
+{
+  "name": "codex-handoff",
+  "displayName": "Codex Handoff",
+  "version": "0.1.0",
+  "description": "When Claude Code plan usage reaches a threshold (90% by default), Claude writes a handoff file into the repo and, if you turn it on, sends it to Codex to keep working.",
+  "author": { "name": "Isra Ferrer", "url": "https://github.com/rallat" },
+  "homepage": "https://github.com/rallat/claude-codex-handoff",
+  "repository": "https://github.com/rallat/claude-codex-handoff",
+  "license": "MIT",
+  "keywords": ["codex", "handoff", "usage", "rate-limit", "hooks"],
+  "userConfig": {
+    "enabled": {
+      "type": "boolean",
+      "title": "Write a handoff at the threshold",
+      "description": "Turn the whole plugin on or off.",
+      "default": true
+    },
+    "send_to_codex": {
+      "type": "boolean",
+      "title": "Send the handoff to Codex",
+      "description": "After the handoff is written, start Codex on it in the background (Codex plugin if installed, else the codex CLI) with write access to the repo.",
+      "default": false
+    },
+    "threshold": {
+      "type": "number",
+      "title": "Usage threshold (%)",
+      "description": "Plan usage percentage (5-hour or weekly window, whichever is higher) that triggers the handoff.",
+      "default": 90,
+      "min": 1,
+      "max": 100
+    },
+    "handoff_path": {
+      "type": "string",
+      "title": "Handoff file",
+      "description": "Where to write the handoff, relative to the project root.",
+      "default": "HANDOFF.md"
+    }
+  }
+}

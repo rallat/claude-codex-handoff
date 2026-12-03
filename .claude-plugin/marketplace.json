@@ -1,0 +1,14 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "codex-handoff",
+  "description": "Hand work to Codex when Claude Code is about to run out of usage.",
+  "owner": { "name": "Isra Ferrer", "url": "https://github.com/rallat" },
+  "plugins": [
+    {
+      "name": "codex-handoff",
+      "description": "Writes a handoff into the repo at 90% plan usage and optionally sends it to Codex.",
+      "source": "./",
+      "category": "productivity"
+    }
+  ]
+}
